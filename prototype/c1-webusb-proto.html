@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OneMira C1 — WebUSB MBC1 Protocol Prototype</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2129; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --green:#3fb950;
+    --amber:#d29922; --red:#f85149; --cyan:#39c5cf; --purple:#bc8cff;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:5}
+  header h1{font-size:15px;margin:0;font-weight:600}
+  header .sub{color:var(--muted);font-size:12px}
+  #statusPill{margin-left:auto;padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid var(--border);background:var(--panel2)}
+  #statusPill.ok{border-color:var(--green);color:var(--green)}
+  #statusPill.err{border-color:var(--red);color:var(--red)}
+  main{display:grid;grid-template-columns:430px 1fr;gap:12px;padding:12px;align-items:start}
+  @media (max-width:1100px){main{grid-template-columns:1fr}}
+  section{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px}
+  section h2{font-size:13px;margin:0 0 10px;color:var(--accent);text-transform:uppercase;letter-spacing:.06em}
+  label{color:var(--muted);font-size:12px}
+  .row{display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+  input,select,textarea,button{background:var(--panel2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:inherit;font-size:13px}
+  input[type=text]{width:110px}
+  textarea{width:100%;min-height:52px;resize:vertical}
+  button{cursor:pointer}
+  button:hover{border-color:var(--accent)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+  button.primary:hover{background:#388bfd}
+  table{border-collapse:collapse;width:100%;font-size:12px}
+  th,td{border:1px solid var(--border);padding:4px 6px;text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;background:var(--panel2)}
+  .muted{color:var(--muted)}
+  .small{font-size:12px}
+  .tag{display:inline-block;padding:1px 6px;border-radius:4px;font-size:11px;border:1px solid var(--border);margin-right:4px}
+  .tag.tx{color:var(--cyan);border-color:var(--cyan)}
+  .tag.rx{color:var(--green);border-color:var(--green)}
+  .tag.sys{color:var(--amber);border-color:var(--amber)}
+  .tag.err{color:var(--red);border-color:var(--red)}
+  #log{height:62vh;overflow:auto;background:#0a0e14;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px}
+  .logrow{padding:3px 4px;border-bottom:1px solid #1b2129;word-break:break-all}
+  .logrow:hover{background:#12161d}
+  .logrow .ts{color:var(--muted);margin-right:6px}
+  .logrow .hex{color:var(--muted)}
+  .logrow .note{color:var(--purple)}
+  .logrow.tx .who{color:var(--cyan)}
+  .logrow.rx .who{color:var(--green)}
+  .logrow.sys .who{color:var(--amber)}
+  .logrow.errrow .who{color:var(--red)}
+  details{margin-bottom:8px}
+  summary{cursor:pointer;color:var(--accent);font-size:13px}
+  .cols2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  code{background:var(--panel2);padding:1px 4px;border-radius:4px}
+  .warn{color:var(--amber)}
+  .ok{color:var(--green)}
+  #ifaceTable input[type=radio]{accent-color:var(--accent)}
+  .gridbtns{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>OneMira C1 · WebUSB MBC1 prototype</h1>
+  <span class="sub">reverse-engineered protocol explorer — see SPEC-c1-file-transfer.md</span>
+  <span id="statusPill">disconnected</span>
+</header>
+<main>
+<div>
+  <section>
+    <h2>1 · Connection</h2>
+    <div class="row">
+      <label>VID <input type="text" id="vid" placeholder="0x…?"></label>
+      <label>PID <input type="text" id="pid" placeholder="optional"></label>
+      <button id="btnSelect" class="primary">Select device…</button>
+      <button id="btnLast" title="Re-open a previously granted device">Last</button>
+    </div>
+    <div id="devInfo" class="small muted">No device selected. Chrome/Edge required, page must be on localhost or HTTPS. Quit OneMira Desktop first — it holds the USB link.</div>
+    <div id="ifaceWrap" style="display:none">
+      <table id="ifaceTable"></table>
+      <div class="row" style="margin-top:8px">
+        <label><input type="checkbox" id="chkCdc" checked> CDC line-coding 115200 8N1 + DTR (mimics macOS app)</label>
+      </div>
+      <div class="row">
+        <button id="btnConnect" class="primary">Connect</button>
+        <span id="connMsg" class="small"></span>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2 · Probes</h2>
+    <div class="gridbtns">
+      <button data-probe="deviceInfo" disabled>GET_DEVICE_INFO (15)</button>
+      <button data-probe="syncStatus" disabled>GET_SYNC_STATUS (19)</button>
+      <button data-probe="lastHost" disabled>GET_LAST_SYNC_HOST_ID (17)</button>
+      <button data-probe="ping" disabled>PING (5)</button>
+      <button data-probe="listSessions" disabled>LIST_SESSIONS (2)</button>
+      <button data-probe="pairBegin" disabled>PAIR_BEGIN (37) *</button>
+      <button data-probe="beginSync" disabled>BEGIN_SYNC (21) *</button>
+      <button data-probe="dirSummary" disabled>DIR_SUMMARY (23) *</button>
+      <button data-probe="reconnectBegin" disabled>RECONNECT_BEGIN (44) *</button>
+      <button data-probe="reconnectProve" disabled>RECONNECT_PROVE (45) †</button>
+      <button data-probe="endSync" disabled>END_SYNC (53) *</button>
+    </div>
+    <p class="small muted">* payload layouts inferred from Kotlin encoders — device may answer <code>FT_ERROR</code>, which still proves framing. † proof bytes are a best-guess HMAC construction; the reference lives in the Rust core.</p>
+    <div class="row">
+      <label>cursor <input type="text" id="listCursor" value="0" style="width:60px"></label>
+      <label>limit <input type="text" id="listLimit" value="48" style="width:50px"></label>
+      <label>session (8 B hex, pairing mode only) <input type="text" id="pairSession" placeholder="deadbeef…" style="width:150px"></label>
+    </div>
+    <div class="row">
+      <label>host_id (16 B hex) <input type="text" id="hostId" placeholder="00112233…" style="width:220px"></label>
+      <label>credential (32 B hex) <input type="text" id="credential" placeholder="…" style="width:220px"></label>
+      <label>caps <input type="text" id="hostCaps" value="0xD8030F0C" style="width:100px"></label>
+    </div>
+    <details>
+      <summary>Custom frame</summary>
+      <div class="row">
+        <label>type <input type="text" id="cType" list="ftList" style="width:70px">
+          <datalist id="ftList"></datalist></label>
+        <label>flags <input type="text" id="cFlags" value="0" style="width:50px"></label>
+        <span class="small muted">seq auto</span>
+      </div>
+      <textarea id="cPayload" placeholder="payload hex, e.g. 00000000"></textarea>
+      <div class="row"><button id="btnCustom" disabled>Send custom frame</button></div>
+    </details>
+  </section>
+
+  <section>
+    <h2>3 · Log</h2>
+    <div class="row">
+      <label><input type="checkbox" id="fltTx" checked> TX</label>
+      <label><input type="checkbox" id="fltRx" checked> RX</label>
+      <label><input type="checkbox" id="fltSys" checked> SYS</label>
+      <label><input type="checkbox" id="autoScroll" checked> autoscroll</label>
+      <span style="flex:1"></span>
+      <button id="btnClear">Clear</button>
+      <button id="btnExport">Export .ndjson</button>
+    </div>
+    <div id="log"></div>
+    <div class="small muted" id="stats">rx 0 frames · tx 0 frames · 0 B rx</div>
+  </section>
+</div>
+
+<div>
+  <section>
+    <h2>Protocol reference</h2>
+    <details open>
+      <summary>Frame header (16 B, little-endian ints)</summary>
+      <pre class="small"> 0..4   magic "MBC1" (4D 42 43 31)
+ 4      version  = 2
+ 5      frame type (u8)
+ 6..8   flags (u16)
+ 8..12  sequence (u32)
+12..16  payload length (u32, max 16384)
+16..    payload</pre>
+    </details>
+    <details>
+      <summary>Frame types (host→device / device→host)</summary>
+      <div class="cols2 small">
+        <div id="ftHostCol"></div>
+        <div id="ftDevCol"></div>
+      </div>
+    </details>
+    <details>
+      <summary>Error codes (FT_ERROR payload = u16 LE)</summary>
+      <div id="errTable" class="small"></div>
+    </details>
+    <details>
+      <summary>What is observed vs guessed</summary>
+      <ul class="small">
+        <li><b>Observed:</b> framing, all FT codes, error table, UUIDs, constants, handshake sequence, activation/reconnect HMAC domains, CDC serial config (115200+DTR), USB hello/auth_prove/auth_ok stages.</li>
+        <li><b>Guessed:</b> exact byte layout inside multi-field payloads (BEGIN_SYNC=hostId[16]; PAIR_BEGIN=session[8]+caps u32; RECONNECT_BEGIN=hostId[16]+nonce[16]+caps u32; PING=epoch u64+nonce[8]; LIST_SESSIONS=cursor u32+limit u16; RECONNECT_PROVE = HMAC(cred, domain‖hostId‖hostNonce‖deviceNonce‖gen u32‖caps u32)).</li>
+        <li><b>Not implemented:</b> EC-JPAKE pairing rounds (wire format lives in the Rust FFI), secure-envelope sealing of post-auth frames, backfill/file-sync planes.</li>
+      </ul>
+    </details>
+  </section>
+
+  <section>
+    <h2>Platform notes</h2>
+    <ul class="small">
+      <li><b>Chrome or Edge</b> only (WebUSB). Serve over <code>http://localhost</code> (e.g. <code>python3 -m http.server 8421</code>) — <code>file://</code> will not work.</li>
+      <li><b>macOS:</b> claiming the CDC interface normally works out of the box. If claim fails, try another interface row.</li>
+      <li><b>Windows:</b> CDC-ACM interfaces owned by <code>usbser.sys</code> usually cannot be claimed unless the device carries a WCID/WinUSB compatible ID. If so, replace the driver with Zadig (WinUSB) — reversible.</li>
+      <li><b>Linux:</b> unbind the kernel serial driver first, and grant access:
+        <pre class="small">lsusb   # note VID:PID and bus
+# find the interface, e.g. 1-1:1.2
+echo -n '1-1:1.2' | sudo tee /sys/bus/usb/drivers/cdc_acm/unbind
+sudo sh -c 'echo \'SUBSYSTEM=="usb", ATTR{idVendor}=="VID", ATTR{idProduct}=="PID", MODE="0666"\' > /etc/udev/rules.d/99-c1.rules'
+sudo udevadm control --reload && sudo udevadm trigger</pre></li>
+      <li>The C1 must be <b>past activation</b> for authenticated probes; unauthenticated ones may return <code>ERR_AUTH_FAILED (4)</code> — a structured error response still confirms the MBC1 link works end-to-end.</li>
+      <li><b>PAIR_BEGIN</b> only works while the pairing window is open (hold center button 3 s → white LED flashing) and needs the 8-byte session from the BLE pairing advertisement.</li>
+    </ul>
+  </section>
+</div>
+</main>
+
+<script>
+'use strict';
+/* ---------------- protocol tables ---------------- */
+const FT = {
+  2:'LIST_SESSIONS',3:'REQUEST_BACKFILL',4:'RELEASE_RECORDING',5:'PING',10:'BATTERY_REPORT',
+  11:'REQUEST_FILE_WRITE',12:'FILE_CHUNK_DOWN',13:'FILE_WRITE_FINALIZE',15:'GET_DEVICE_INFO',
+  16:'DELETE_FILE',17:'GET_LAST_SYNC_HOST_ID',19:'GET_SYNC_STATUS',21:'BEGIN_SYNC',
+  22:'CONTROL_OP',23:'REQUEST_DIR_SUMMARY',28:'REQUEST_FILE_READ',33:'FILE_TX_BEGIN',
+  34:'FILE_TX_COMMIT',35:'FILE_TX_ABORT',36:'OPEN_PAIRING_WINDOW',37:'PAIR_BEGIN',
+  38:'PASSWORD_ROUND_ONE',39:'PASSWORD_ROUND_TWO',40:'PASSWORD_CONFIRM',
+  41:'ACTIVATION_PREPARE',42:'ACTIVATION_COMMIT',43:'ACTIVATION_VERIFY',
+  44:'RECONNECT_BEGIN',45:'RECONNECT_PROVE',46:'PASSWORD_UPDATE',47:'PASSWORD_UPDATE_BEGIN',
+  48:'FACTORY_RESET_BEGIN',49:'FACTORY_RESET_COMMIT',50:'TRANSFER_BATCH_ACK',53:'END_SYNC',
+  127:'ERROR',130:'SESSION_LIST',132:'TRANSFER_DONE',133:'PONG',136:'CHUNK_BATCH',
+  139:'FILE_WRITE_READY',140:'FILE_CHUNK_ACK',141:'FILE_WRITE_VERIFY',142:'RELEASE_COMMITTED',
+  143:'DEVICE_INFO',144:'DELETE_FILE_ACK',145:'LAST_SYNC_HOST_ID',147:'SYNC_STATUS',
+  149:'BEGIN_SYNC_ACK',150:'CONTROL_ACK',151:'DIR_SUMMARY_UP',156:'REFRESH_SYNC_LEASE_ACK',
+  157:'FILE_CHUNK_UP',158:'FILE_READ_COMPLETE',161:'FILE_TX_BEGIN_ACK',162:'FILE_TX_COMMIT_ACK',
+  163:'FILE_TX_ABORT_ACK',164:'OPEN_PAIRING_WINDOW_ACK',165:'PAIR_BEGIN_ACK',
+  166:'PASSWORD_ROUND_ONE_ACK',167:'PASSWORD_ROUND_TWO_ACK',168:'PASSWORD_CONFIRM_ACK',
+  169:'ACTIVATION_PREPARE_ACK',170:'ACTIVATION_COMMIT_ACK',171:'ACTIVATION_VERIFY_ACK',
+  172:'RECONNECT_BEGIN_ACK',173:'RECONNECT_PROVE_ACK',174:'PASSWORD_UPDATE_ACK',
+  175:'PASSWORD_UPDATE_BEGIN_ACK',176:'FACTORY_RESET_BEGIN_ACK',177:'FACTORY_RESET_COMMIT_ACK',
+  181:'END_SYNC_ACK'
+};
+const HOST_TO_DEV = new Set([2,3,4,5,11,12,13,15,16,17,19,21,22,23,28,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,53]);
+const ERR = {
+  1:'BAD_PAYLOAD',2:'UNSUPPORTED_VERSION',3:'TIMEOUT',4:'AUTH_FAILED',5:'BUSY / BUSY_RECORDING',
+  6:'SESSION_NOT_FOUND',7:'STORAGE_FULL',8:'BUSY_OWNER',9:'STORAGE_ERROR',10:'LOW_POWER',
+  11:'OVER_TEMP',12:'SANDBOX_VIOLATION',13:'OTA_ERROR',15:'PAIRING_TIMEOUT',
+  16:'STORAGE_NOT_READY',17:'BUSY_CLOSING',18:'BUSY_OTA',19:'PAIRING_SESSION',
+  20:'WRONG_PASSCODE',21:'PASSCODE_LOCKED / COOLDOWN',22:'ACTIVATION_CONFLICT',
+  23:'ACTIVATION_REQUIRED',24:'DEVICE_UNPROVISIONED',25:'ALREADY_PROVISIONED',
+  26:'FILE_NOT_FOUND',255:'INTERNAL_ERROR'
+};
+const HOST_CAPABILITIES = 0xD8030F0C;
+
+/* ---------------- helpers ---------------- */
+const $ = id => document.getElementById(id);
+const hex = b => [...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+const unhex = s => { s=(s||'').replace(/[^0-9a-fA-F]/g,''); if(s.length%2) s=s.slice(0,-1);
+  const o=new Uint8Array(s.length/2); for(let i=0;i<o.length;i++) o[i]=parseInt(s.substr(i*2,2),16); return o; };
+const u32le = v => { const b=new Uint8Array(4); new DataView(b.buffer).setUint32(0,v>>>0,true); return b; };
+const u16le = v => { const b=new Uint8Array(2); new DataView(b.buffer).setUint16(0,v&0xffff,true); return b; };
+const u64le = v => { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,BigInt(v),true); return b; };
+const cat = (...arrs) => { let n=0; for(const a of arrs) n+=a.length; const o=new Uint8Array(n); let i=0; for(const a of arrs){o.set(a,i);i+=a.length;} return o; };
+const nowTs = () => new Date().toISOString().substr(11,12);
+
+function encodeFrame(type, seq, payload, flags=0){
+  if(payload.length>16384) throw new Error('payload > 16384');
+  const f=new Uint8Array(16+payload.length), v=new DataView(f.buffer);
+  f[0]=0x4D; f[1]=0x42; f[2]=0x43; f[3]=0x31;      // "MBC1"
+  f[4]=2; f[5]=type&0xff;
+  v.setUint16(6, flags&0xffff, true);
+  v.setUint32(8, seq>>>0, true);
+  v.setUint32(12, payload.length, true);
+  f.set(payload,16);
+  return f;
+}
+
+class Mbc1Decoder{
+  constructor(){ this.buf=new Uint8Array(0); this.decodeFailures=0; }
+  push(chunk){
+    const out=[];
+    let acc=new Uint8Array(this.buf.length+chunk.length);
+    acc.set(this.buf); acc.set(chunk,this.buf.length); this.buf=acc;
+    for(;;){
+      if(this.buf.length<16) break;
+      if(!(this.buf[0]===0x4D&&this.buf[1]===0x42&&this.buf[2]===0x43&&this.buf[3]===0x31)){
+        // resync: drop bytes until magic
+        let i=1;
+        while(i<this.buf.length-3 && !(this.buf[i]===0x4D&&this.buf[i+1]===0x42&&this.buf[i+2]===0x43&&this.buf[i+3]===0x31)) i++;
+        this.decodeFailures++;
+        this.buf=this.buf.slice(i); continue;
+      }
+      if(this.buf[4]!==2){ this.decodeFailures++; this.buf=this.buf.slice(1); continue; }
+      const v=new DataView(this.buf.buffer,this.buf.byteOffset,this.buf.byteLength);
+      const len=v.getUint32(12,true);
+      if(len>16384){ this.decodeFailures++; this.buf=this.buf.slice(1); continue; }
+      if(this.buf.length<16+len) break;
+      const frame={
+        type:this.buf[5], seq:v.getUint32(8,true), flags:v.getUint16(6,true),
+        payload:this.buf.slice(16,16+len)
+      };
+      out.push(frame);
+      this.buf=this.buf.slice(16+len);
+    }
+    return out;
+  }
+}
+
+/* ---------------- log ---------------- */
+const logEntries=[]; let rxCount=0, txCount=0, rxB字节=0;
+function logRow(dir, title, note, payloadHex, cls){
+  const el=document.createElement('div');
+  el.className='logrow '+(cls||dir);
+  el.dataset.dir=dir;
+  el.innerHTML=`<span class="ts">${nowTs()}</span><span class="who">${dir.toUpperCase().padEnd(3)}</span> `+
+    `<span class="tag ${dir==='tx'?'tx':dir==='rx'?'rx':'sys'}">${title}</span>`+
+    (note?`<span class="note"> ${note}</span>`:'')+
+    (payloadHex?` <span class="hex" title="${payloadHex}">${payloadHex.length>96?payloadHex.slice(0,96)+'…':payloadHex}</span>`:'');
+  applyFilter(el);
+  const log=$('log'); log.appendChild(el);
+  while(log.childNodes.length>2500) log.removeChild(log.firstChild);
+  if($('autoScroll').checked) log.scrollTop=log.scrollHeight;
+}
+function applyFilter(el){
+  const show = el.dataset.dir==='tx'?$('fltTx').checked : el.dataset.dir==='rx'?$('fltRx').checked : $('fltSys').checked;
+  el.style.display=show?'':'none';
+}
+function refilter(){ for(const el of $('log').childNodes) applyFilter(el); }
+['fltTx','fltRx','fltSys'].forEach(id=>$(id).addEventListener('change',refilter));
+$('btnClear').addEventListener('click',()=>{ $('log').innerHTML=''; });
+$('btnExport').addEventListener('click',()=>{
+  const blob=new Blob(logEntries.map(e=>JSON.stringify(e)).join('\n'),{type:'application/x-ndjson'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='c1-mbc1-capture.ndjson'; a.click(); URL.revokeObjectURL(a.href);
+});
+
+/* ---------------- USB link ---------------- */
+const link = {
+  device:null, dataIface:null, ctrlIface:null, outEp:null, inEp:null, inSize:64,
+  txSeq:1, decoder:new Mbc1Decoder(), writeChain:Promise.resolve(),
+  session:{ lastSyncId:null, lastPingPayload:null, reconnectAck:null, pairAck:null },
+  reading:false
+};
+const nextSeq = () => { let s=link.txSeq; link.txSeq=(s+1)>0xFFFFFFFF?1:(s+1); return s; };
+
+function setStatus(txt, cls){ const p=$('statusPill'); p.textContent=txt; p.className=cls||''; }
+function sys(msg){ logRow('sys',msg,'',null,'sys'); logEntries.push({t:Date.now(),dir:'sys',msg}); }
+
+function ifaceLabel(iface){
+  const c=iface.interfaceClass, sc=iface.interfaceSubClass, pr=iface.interfaceProtocol;
+  const names={1:'Audio',2:'Comm',3:'HID',6:'Image',7:'Printer',8:'MassStorage',10:'CDC-Data',11:'SmartCard',14:'Monitor',239:'Vendor',254:'AppSpec'};
+  return `0x${c.toString(16).padStart(2,'0')}/${sc.toString(16).padStart(2,'0')}/${pr.toString(16).padStart(2,'0')}`+
+    (names[c]?` (${names[c]})`:'');
+}
+function epLabel(ep){
+  const dir=(ep.direction&0x80)?'IN':'OUT';
+  const type=ep.type===2?'BULK':ep.type===3?'INT':ep.type===0?'CTRL':'?';
+  return `${dir} ${type} ep0x${ep.endpointAddress.toString(16).padStart(2,'0')} maxPkt=${ep.maxPacketSize}`;
+}
+function findBulk(iface){
+  let out=null,in_=null;
+  for(const alt of iface.alternateSettings||[]) for(const ep of alt.endpoints||[]){
+    if(ep.type!==2) continue;
+    if((ep.direction&0x80) && !in_) in_=ep;
+    if(!(ep.direction&0x80) && !out) out=ep;
+  }
+  return {out,in:in_};
+}
+function recommendInterface(device){
+  const cfg=device.configurations&&device.configurations[0]; if(!cfg) return -1;
+  const ifaces=cfg.interfaces||[];
+  const score=i=>{
+    const {out,in:in_}=findBulk(i); if(!out||!in_) return -1;
+    if(i.interfaceClass===0x0A&&i.interfaceSubClass===0x00) return 100;   // CDC data
+    if(i.interfaceClass===0xFF) return 80;                                 // vendor
+    if(i.interfaceClass===0x01||i.interfaceClass===0x03) return -1;        // audio/hid
+    return 40;
+  };
+  let best=-1,bs=-1;
+  ifaces.forEach((i,idx)=>{ const s=score(i); if(s>bs){bs=s;best=idx;} });
+  return best;
+}
+
+function renderInterfaces(device){
+  const cfg=device.configurations&&device.configurations[0];
+  const wrap=$('ifaceWrap'), table=$('ifaceTable');
+  if(!cfg){ $('devInfo').textContent='Device has no configuration descriptor.'; return; }
+  wrap.style.display='';
+  const rec=recommendInterface(device);
+  let rows=`<tr><th></th><th>Interface</th><th>Class/Sub/Proto</th><th>Endpoints</th><th></th></tr>`;
+  cfg.interfaces.forEach((iface,idx)=>{
+    const eps=(iface.alternateSettings||[]).flatMap(a=>a.endpoints||[]).map(epLabel).join('<br>')||'—';
+    const {out,in:in_}=findBulk(iface);
+    rows+=`<tr>
+      <td><input type="radio" name="iface" value="${idx}" ${idx===rec?'checked':''} ${(!out||!in_)?'disabled title="no bulk IN+OUT pair"':''}></td>
+      <td>#${iface.interfaceNumber}</td>
+      <td>${ifaceLabel(iface)}</td>
+      <td class="small">${eps}</td>
+      <td>${idx===rec?'<span class="ok">recommended</span>':''}</td>
+    </tr>`;
+  });
+  table.innerHTML=rows;
+  const ci=cfg.interfaces.findIndex(i=>i.interfaceClass===0x02);
+  link.ctrlIface = ci>=0 ? cfg.interfaces[ci].interfaceNumber : null;
+  $('devInfo').innerHTML=
+    `Product: <b>${device.productName||'(none)'}</b> · VID:PID <b>${device.vendorId.toString(16).padStart(4,'0')}:${device.productId.toString(16).padStart(4,'0')}</b>`+
+    (device.serialNumber?` · SN: ${device.serialNumber}`:'')+
+    (link.ctrlIface!==null?` · CDC control iface #${link.ctrlIface} detected`:' · <span class="warn">no CDC control interface (DTR/line-coding skipped)</span>');
+}
+
+async function cdcInit(device){
+  if(link.ctrlIface===null) return;
+  try{
+    // SET_LINE_CODING: dwDTERate=115200, 1 stop, no parity, 8 data
+    await device.controlTransferOut({requestType:'class',recipient:'interface',request:0x20,value:0,index:link.ctrlIface},
+      new Uint8Array([0x00,0xC2,0x01,0x00, 0x00, 0x00, 0x08]));
+    // SET_CONTROL_LINE_STATE: DTR=1, RTS=0  (matches "baud=115200 dtr=true")
+    await device.controlTransferOut({requestType:'class',recipient:'interface',request:0x22,value:0x01,index:link.ctrlIface},null);
+    sys(`CDC init ok on iface #${link.ctrlIface}: line coding 115200 8N1, DTR asserted`);
+  }catch(e){ sys(`CDC init failed: ${e.message} (continuing without)`); }
+}
+
+async function connectDevice(device, ifaceIdx){
+  const cfg=device.configurations[0];
+  const iface=cfg.interfaces[ifaceIdx];
+  const {out,in:in_}=findBulk(iface);
+  if(!out||!in_) throw new Error('selected interface has no bulk IN+OUT pair');
+  try{
+    if(!device.opened) await device.open();
+    if(device.configuration!==null && device.configuration!==cfg.configurationValue)
+      await device.selectConfiguration(cfg.configurationValue);
+    if(link.ctrlIface!==null){ try{ await device.claimInterface(link.ctrlIface);}catch(e){ sys(`could not claim CDC control iface: ${e.message}`);} }
+    await device.claimInterface(iface.interfaceNumber);
+  }catch(e){
+    throw new Error(`claim/open failed: ${e.message} — on Linux unbind cdc_acm first; on Windows the interface may be owned by usbser.sys (needs WCID or Zadig→WinUSB); quit OneMira Desktop if running`);
+  }
+  link.device=device; link.dataIface=iface.interfaceNumber;
+  link.outEp=out.endpointAddress&0x7f; link.inEp=in_.endpointAddress&0x7f;
+  link.inSize=Math.max(64, in_.maxPacketSize||64);
+  if($('chkCdc').checked) await cdcInit(device);
+  device.addEventListener('disconnect',()=>{
+    setStatus('disconnected','err'); sys('device disconnected');
+    document.querySelectorAll('[data-probe],#btnCustom').forEach(b=>b.disabled=true);
+  });
+  setStatus(`connected · iface #${iface.interfaceNumber} · ep OUT 0x${link.outEp.toString(16)} / IN 0x${link.inEp.toString(16)}`,'ok');
+  sys(`linked: MBC1 over ${ifaceLabel(iface)} (inSize=${link.inSize})`);
+  document.querySelectorAll('[data-probe],#btnCustom').forEach(b=>b.disabled=false);
+  link.reading=true; readLoop();
+}
+
+async function readLoop(){
+  const d=link.device;
+  while(link.reading && d){
+    let result;
+    try{ result=await d.transferIn(link.inEp, link.inSize); }
+    catch(e){ if(link.reading) sys(`transferIn error: ${e.message}`); break; }
+    if(result && result.data && result.data.byteLength>0){
+      const bytes=new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
+      rxB字节+=bytes.length;
+      const frames=link.decoder.push(bytes);
+      for(const f of frames) handleRxFrame(f);
+      updateStats();
+    }
+  }
+}
+
+function handleRxFrame(f){
+  rxCount++;
+  const name=FT[f.type]||`UNKNOWN(${f.type})`;
+  let note='';
+  if(f.type===127 && f.payload.length>=2){
+    const code=new DataView(f.payload.buffer,f.payload.byteOffset,f.payload.byteLength).getUint16(0,true);
+    note=`ERR ${code} ${ERR[code]||'?'} — structured reply: MBC1 link is alive`;
+  }
+  if(f.type===149 && f.payload.length>=4){
+    link.session.lastSyncId=new DataView(f.payload.buffer,f.payload.byteOffset,f.payload.byteLength).getUint32(0,true);
+    note=`sync_id=${link.session.lastSyncId}`;
+  }
+  if(f.type===165){ link.session.pairAck=hex(f.payload); note='pair ack (fields: passwordRequired, salt, iterations, generation, caps — Rust layout, hex only)'; }
+  if(f.type===172){
+    link.session.reconnectAck=f.payload;
+    const p=f.payload;
+    if(p.length>=24){
+      const dv=new DataView(p.buffer,p.byteOffset,p.byteLength);
+      note=`deviceNonce=${hex(p.slice(0,16))} gen32=${dv.getUint32(16,true)} caps32=${dv.getUint32(20,true)} (guessed offsets)`;
+    }
+  }
+  if(f.type===147) note='sync status (device_id, binding_epoch, reset_counter, last_sync_host, caps, storage — hex only)';
+  if(f.type===133 && link.session.lastPingPayload && hex(f.payload)===hex(link.session.lastPingPayload))
+    note='PONG echoes our ping payload ✔';
+  if(f.type===130) note='session list (entry layout: session_seq, started_at_ms, duration_ms, chunk_count, file_size, recording_id[16], manifest_rev, cred_gen, content_digest[32], first_chunk_seq — hex only)';
+  const title=`${name} (${f.type}) seq=${f.seq} flags=0x${f.flags.toString(16)}`;
+  logRow('rx', title, note, hex(f.payload));
+  logEntries.push({t:Date.now(),dir:'rx',type:f.type,typeName:name,seq:f.seq,flags:f.flags,payloadHex:hex(f.payload),note});
+  updateStats();
+}
+
+async function sendFrame(type, payload, opts={}){
+  if(!link.device) throw new Error('not connected');
+  const seq=opts.seq!=null?opts.seq:nextSeq();
+  const frame=encodeFrame(type,seq,payload,opts.flags||0);
+  const name=FT[type]||`UNKNOWN(${type})`;
+  // serialize bulk writes
+  link.writeChain=link.writeChain.then(async()=>{
+    const res=await link.device.transferOut(link.outEp, frame);
+    if(!res || res.bytesWritten!==frame.length) throw new Error(`short write ${res?res.bytesWritten:'?'}/${frame.length}`);
+  }).catch(e=>{ sys(`TX failed: ${e.message}`); throw e; });
+  await link.writeChain;
+  txCount++;
+  if(type===5) link.session.lastPingPayload=payload;
+  const title=`${name} (${type}) seq=${seq}`;
+  logRow('tx',title,opts.note||'',hex(payload));
+  logEntries.push({t:Date.now(),dir:'tx',type,typeName:name,seq,payloadHex:hex(payload)});
+  updateStats();
+}
+
+function updateStats(){
+  $('stats').textContent=`rx ${rxCount} frames · tx ${txCount} frames · ${rxB字节} B rx · decode_failures=${link.decoder.decodeFailures} · lastSyncId=${link.session.lastSyncId??'—'}`;
+}
+
+/* ---------------- probes ---------------- */
+function needDevice(){ if(!link.device) throw new Error('connect first'); }
+function parseU32(s,d=0){ const v=parseInt(String(s).replace(/^0x/i,''),16); return isNaN(v)?d:v>>>0; }
+
+const PROBES={
+  deviceInfo: ()=>sendFrame(15,new Uint8Array(0),{note:'empty payload'}),
+  syncStatus: ()=>sendFrame(19,new Uint8Array(0),{note:'empty payload'}),
+  lastHost:   ()=>sendFrame(17,new Uint8Array(0),{note:'empty payload'}),
+  ping:       ()=>{ const epoch=Math.floor(Date.now()/1000);
+                    sendFrame(5,cat(u64le(epoch),new Uint8Array(crypto.getRandomValues(new Uint8Array(8)))),{note:'epoch u64 LE + nonce[8] (order guessed)'}); },
+  listSessions:()=>sendFrame(2,cat(u32le(parseU32($('listCursor').value,0)),u16le(parseU32($('listLimit').value,48))),{note:'cursor u32 + limit u16 (guessed)'}),
+  pairBegin:  ()=>{ const s=$('pairSession').value.trim();
+                    if(!s) throw new Error('paste the 8-byte pairing session hex (from BLE advertisement) — or accept a random one to probe the window state');
+                    const sess=unhex(s); if(sess.length!==8) throw new Error('session must be 8 bytes');
+                    sendFrame(37,cat(sess,u32le(parseU32($('hostCaps').value,HOST_CAPABILITIES))),{note:'session[8]+caps u32 (guessed); device must be in pairing mode'}); },
+  beginSync:  ()=>{ const h=unhex($('hostId').value); if(h.length!==16) throw new Error('host_id must be 16 bytes');
+                    sendFrame(21,h,{note:'host_id[16]'}); },
+  dirSummary: ()=>{ if(link.session.lastSyncId==null) throw new Error('no sync_id yet — run BEGIN_SYNC first');
+                    sendFrame(23,u32le(link.session.lastSyncId),{note:`sync_id=${link.session.lastSyncId}`}); },
+  reconnectBegin:()=>{ const h=unhex($('hostId').value); if(h.length!==16) throw new Error('host_id must be 16 bytes');
+                    const nonce=crypto.getRandomValues(new Uint8Array(16));
+                    link.session.reconnectHostNonce=nonce;
+                    sendFrame(44,cat(h,nonce,u32le(parseU32($('hostCaps').value,HOST_CAPABILITIES))),{note:'hostId[16]+nonce[16]+caps u32 (guessed)'}); },
+  reconnectProve:()=>{
+    needDevice();
+    const cred=unhex($('credential').value); if(cred.length!==32) throw new Error('credential must be 32 bytes');
+    const ack=link.session.reconnectAck; if(!ack||ack.length<24) throw new Error('no RECONNECT_BEGIN_ACK received yet');
+    const h=unhex($('hostId').value), nonce=link.session.reconnectHostNonce;
+    const dv=new DataView(ack.buffer,ack.byteOffset,ack.byteLength);
+    const deviceNonce=ack.slice(0,16), gen=dv.getUint32(16,true), caps=dv.getUint32(20,true);
+    hmacGuess(cred,'onemira-reconnect-host-v2',cat(h,nonce,deviceNonce,u32le(gen),u32le(caps)))
+      .then(proof=>sendFrame(45,proof,{note:'GUESS: HMAC-SHA256(cred, domain‖hostId‖hostNonce‖deviceNonce‖gen u32‖caps u32)'}))
+      .catch(e=>sys('prove failed: '+e.message));
+  },
+  endSync:    ()=>{ if(link.session.lastSyncId==null) throw new Error('no sync_id');
+                    sendFrame(53,u32le(link.session.lastSyncId),{note:`sync_id=${link.session.lastSyncId}`}); }
+};
+
+async function hmacGuess(keyBytes, domain, transcript){
+  const k=await crypto.subtle.importKey('raw',keyBytes,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const msg=cat(new TextEncoder().encode(domain),transcript);
+  const sig=await crypto.subtle.sign('HMAC',k,msg);
+  return new Uint8Array(sig);
+}
+
+document.querySelectorAll('[data-probe]').forEach(btn=>{
+  btn.addEventListener('click',async()=>{
+    try{ await PROBES[btn.dataset.probe](); }
+    catch(e){ sys('probe error: '+e.message); logRow('sys','probe error',e.message,null,'errrow'); }
+  });
+});
+$('btnCustom').addEventListener('click',async()=>{
+  try{
+    needDevice();
+    const t=parseU32($('cType').value,-1); if(t<0||t>255) throw new Error('type must be 0..255');
+    await sendFrame(t,unhex($('cPayload').value),{note:'custom'});
+  }catch(e){ sys('custom error: '+e.message); }
+});
+
+/* ---------------- device selection ---------------- */
+$('btnSelect').addEventListener('click',async()=>{
+  if(!navigator.usb){ sys('WebUSB not available — use Chrome/Edge on localhost/HTTPS'); return; }
+  try{
+    const filters=[];
+    const v=$('vid').value.trim(), p=$('pid').value.trim();
+    if(v) filters.push({vendorId:parseU32(v), ...(p?{productId:parseU32(p)}:{})});
+    const device=await navigator.usb.requestDevice({filters});
+    await afterDeviceChosen(device);
+  }catch(e){ if(!/No device selected/.test(e.message)) sys('select failed: '+e.message); }
+});
+$('btnLast').addEventListener('click',async()=>{
+  if(!navigator.usb) return;
+  const devs=await navigator.usb.getDevices();
+  if(!devs.length){ sys('no previously granted devices'); return; }
+  const v=$('vid').value.trim();
+  const d=v? devs.find(x=>x.vendorId===parseU32(v)) || devs[0] : devs[0];
+  await afterDeviceChosen(d);
+});
+async function afterDeviceChosen(device){
+  $('devInfo').innerHTML=`Selected: <b>${device.productName||'?'}</b> ${device.vendorId.toString(16).padStart(4,'0')}:${device.productId.toString(16).padStart(4,'0')}`;
+  renderInterfaces(device);
+  $('pendingDevice']=device; // kept for connect button
+  window.__pendingDevice=device;
+}
+$('btnConnect').addEventListener('click',async()=>{
+  const device=window.__pendingDevice; if(!device){ sys('select a device first'); return; }
+  const sel=document.querySelector('input[name=iface]:checked');
+  if(!sel){ sys('choose an interface'); return; }
+  $('btnConnect').disabled=true; $('connMsg').textContent='connecting…';
+  try{
+    await connectDevice(device, parseInt(sel.value,10));
+    $('connMsg').textContent='';
+    sys('ready — try GET_DEVICE_INFO / GET_SYNC_STATUS (an ERR_AUTH_FAILED reply still validates the MBC1 framing end-to-end)');
+  }catch(e){ $('connMsg').textContent=''; sys('connect error: '+e.message); }
+  finally{ $('btnConnect').disabled=false; }
+});
+window.addEventListener('beforeunload',()=>{ try{ link.device&&link.device.close(); }catch(e){} });
+
+/* ---------------- static reference rendering ---------------- */
+(function renderRefs(){
+  const host=[],dev=[];
+  for(const [num,name] of Object.entries(FT).sort((a,b)=>a[0]-b[0]))
+    (HOST_TO_DEV.has(+num)?host:dev).push(`<div>${num} · ${name}</div>`);
+  $('ftHostCol').innerHTML='<b>host → device</b>'+host.join('');
+  $('ftDevCol').innerHTML='<b>device → host</b>'+dev.join('');
+  $('errTable').innerHTML=Object.entries(ERR).map(([c,n])=>`<div>${c} · ${n}</div>`).join('');
+  const dl=$('ftList');
+  for(const [num,name] of Object.entries(FT)) dl.innerHTML+=`<option value="${num}">${num} ${name}</option>`;
+})();
+
+/* ---------------- init ---------------- */
+if(!navigator.usb){
+  sys('WebUSB API missing in this browser — use Chrome/Edge. Serving over '+location.protocol+'//'+location.host);
+  $('btnSelect').disabled=true;
+} else {
+  sys('WebUSB ready · secure context: '+window.isSecureContext+' · origin '+location.origin);
+  navigator.usb.getDevices().then(devs=>{ if(devs.length) sys(devs.length+' previously granted device(s) — "Last" reopens them'); });
+}
+</script>
+</body>
+</html>
