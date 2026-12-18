@@ -741,7 +741,9 @@ transition.
 
 **Recommendation:** ship **A first** (it's what the vendor intends — docs explicitly cover Obsidian
 conflict protection), add **B** as an enhancement, and pursue **D** if/when direct-device support
-is required. Note the exclusivity constraint: **C1 pairs to one host at a time** — a direct plugin
+is required. A working **WebUSB prototype** of the direct path (option C, USB serial variant) lives
+in [`prototype/c1-webusb-proto.html`](prototype/c1-webusb-proto.html) — MBC1 framing + probes +
+CDC init, no dependencies. Note the exclusivity constraint: **C1 pairs to one host at a time** — a direct plugin
 connection will disconnect OneMira Desktop/phone (docs: second device connects automatically once
 the first disconnects). That's acceptable for a "C1 → Obsidian only" workflow but should be
 surfaced in settings.

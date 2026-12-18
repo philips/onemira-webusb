@@ -190,7 +190,7 @@
         <pre class="small">lsusb   # note VID:PID and bus
 # find the interface, e.g. 1-1:1.2
 echo -n '1-1:1.2' | sudo tee /sys/bus/usb/drivers/cdc_acm/unbind
-sudo sh -c 'echo \'SUBSYSTEM=="usb", ATTR{idVendor}=="VID", ATTR{idProduct}=="PID", MODE="0666"\' > /etc/udev/rules.d/99-c1.rules'
+sudo sh -c 'echo "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"VID\", ATTR{idProduct}==\"PID\", MODE=\"0666\"" > /etc/udev/rules.d/99-c1.rules'
 sudo udevadm control --reload && sudo udevadm trigger</pre></li>
       <li>The C1 must be <b>past activation</b> for authenticated probes; unauthenticated ones may return <code>ERR_AUTH_FAILED (4)</code> — a structured error response still confirms the MBC1 link works end-to-end.</li>
       <li><b>PAIR_BEGIN</b> only works while the pairing window is open (hold center button 3 s → white LED flashing) and needs the 8-byte session from the BLE pairing advertisement.</li>
@@ -291,7 +291,7 @@ class Mbc1Decoder{
 }
 
 /* ---------------- log ---------------- */
-const logEntries=[]; let rxCount=0, txCount=0, rxB字节=0;
+const logEntries=[]; let rxCount=0, txCount=0, rxBytes=0;
 function logRow(dir, title, note, payloadHex, cls){
   const el=document.createElement('div');
   el.className='logrow '+(cls||dir);
@@ -411,7 +411,7 @@ async function connectDevice(device, ifaceIdx){
   if(!out||!in_) throw new Error('selected interface has no bulk IN+OUT pair');
   try{
     if(!device.opened) await device.open();
-    if(device.configuration!==null && device.configuration!==cfg.configurationValue)
+    if(device.configuration!==cfg.configurationValue)
       await device.selectConfiguration(cfg.configurationValue);
     if(link.ctrlIface!==null){ try{ await device.claimInterface(link.ctrlIface);}catch(e){ sys(`could not claim CDC control iface: ${e.message}`);} }
     await device.claimInterface(iface.interfaceNumber);
@@ -440,7 +440,7 @@ async function readLoop(){
     catch(e){ if(link.reading) sys(`transferIn error: ${e.message}`); break; }
     if(result && result.data && result.data.byteLength>0){
       const bytes=new Uint8Array(result.data.buffer, result.data.byteOffset, result.data.byteLength);
-      rxB字节+=bytes.length;
+      rxBytes+=bytes.length;
       const frames=link.decoder.push(bytes);
       for(const f of frames) handleRxFrame(f);
       updateStats();
@@ -484,12 +484,14 @@ async function sendFrame(type, payload, opts={}){
   const seq=opts.seq!=null?opts.seq:nextSeq();
   const frame=encodeFrame(type,seq,payload,opts.flags||0);
   const name=FT[type]||`UNKNOWN(${type})`;
-  // serialize bulk writes
-  link.writeChain=link.writeChain.then(async()=>{
+  // serialize bulk writes; a failed write must not poison the queue
+  const prev=link.writeChain.catch(()=>{});
+  link.writeChain=prev.then(async()=>{
     const res=await link.device.transferOut(link.outEp, frame);
     if(!res || res.bytesWritten!==frame.length) throw new Error(`short write ${res?res.bytesWritten:'?'}/${frame.length}`);
-  }).catch(e=>{ sys(`TX failed: ${e.message}`); throw e; });
-  await link.writeChain;
+  });
+  try{ await link.writeChain; }
+  catch(e){ sys(`TX failed: ${e.message}`); throw e; }
   txCount++;
   if(type===5) link.session.lastPingPayload=payload;
   const title=`${name} (${type}) seq=${seq}`;
@@ -499,7 +501,7 @@ async function sendFrame(type, payload, opts={}){
 }
 
 function updateStats(){
-  $('stats').textContent=`rx ${rxCount} frames · tx ${txCount} frames · ${rxB字节} B rx · decode_failures=${link.decoder.decodeFailures} · lastSyncId=${link.session.lastSyncId??'—'}`;
+  $('stats').textContent=`rx ${rxCount} frames · tx ${txCount} frames · ${rxBytes} B rx · decode_failures=${link.decoder.decodeFailures} · lastSyncId=${link.session.lastSyncId??'—'}`;
 }
 
 /* ---------------- probes ---------------- */
@@ -562,6 +564,21 @@ $('btnCustom').addEventListener('click',async()=>{
 });
 
 /* ---------------- device selection ---------------- */
+async function pickDevice(device){
+  if(link.device && link.device!==device){ try{link.device.close();}catch(e){} link.device=null; link.reading=false; }
+  try{
+    if(!device.opened) await device.open();
+  }catch(e){
+    sys('open failed: '+e.message+' — Linux: check udev MODE rule; quit OneMira Desktop if it holds the device');
+    return;
+  }
+  window.__pendingDevice=device;
+  $('devInfo').innerHTML=
+    `Opened: <b>${device.productName||'(none)'}</b> · VID:PID <b>${device.vendorId.toString(16).padStart(4,'0')}:${device.productId.toString(16).padStart(4,'0')}</b>`+
+    (device.serialNumber?` · SN: ${device.serialNumber}`:'');
+  renderInterfaces(device);
+  sys('device opened — descriptors available; pick the data interface and press Connect');
+}
 $('btnSelect').addEventListener('click',async()=>{
   if(!navigator.usb){ sys('WebUSB not available — use Chrome/Edge on localhost/HTTPS'); return; }
   try{
@@ -569,7 +586,7 @@ $('btnSelect').addEventListener('click',async()=>{
     const v=$('vid').value.trim(), p=$('pid').value.trim();
     if(v) filters.push({vendorId:parseU32(v), ...(p?{productId:parseU32(p)}:{})});
     const device=await navigator.usb.requestDevice({filters});
-    await afterDeviceChosen(device);
+    await pickDevice(device);
   }catch(e){ if(!/No device selected/.test(e.message)) sys('select failed: '+e.message); }
 });
 $('btnLast').addEventListener('click',async()=>{
@@ -578,14 +595,8 @@ $('btnLast').addEventListener('click',async()=>{
   if(!devs.length){ sys('no previously granted devices'); return; }
   const v=$('vid').value.trim();
   const d=v? devs.find(x=>x.vendorId===parseU32(v)) || devs[0] : devs[0];
-  await afterDeviceChosen(d);
+  await pickDevice(d);
 });
-async function afterDeviceChosen(device){
-  $('devInfo').innerHTML=`Selected: <b>${device.productName||'?'}</b> ${device.vendorId.toString(16).padStart(4,'0')}:${device.productId.toString(16).padStart(4,'0')}`;
-  renderInterfaces(device);
-  $('pendingDevice']=device; // kept for connect button
-  window.__pendingDevice=device;
-}
 $('btnConnect').addEventListener('click',async()=>{
   const device=window.__pendingDevice; if(!device){ sys('select a device first'); return; }
   const sel=document.querySelector('input[name=iface]:checked');
