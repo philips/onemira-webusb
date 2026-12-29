@@ -246,6 +246,7 @@ const u16le = v => { const b=new Uint8Array(2); new DataView(b.buffer).setUint16
 const u64le = v => { const b=new Uint8Array(8); new DataView(b.buffer).setBigUint64(0,BigInt(v),true); return b; };
 const cat = (...arrs) => { let n=0; for(const a of arrs) n+=a.length; const o=new Uint8Array(n); let i=0; for(const a of arrs){o.set(a,i);i+=a.length;} return o; };
 const nowTs = () => new Date().toISOString().substr(11,12);
+const hx = (n,w=2) => (typeof n==='number' && isFinite(n)) ? n.toString(16).padStart(w,'0') : '??';
 
 function encodeFrame(type, seq, payload, flags=0){
   if(payload.length>16384) throw new Error('payload > 16384');
@@ -333,13 +334,12 @@ function sys(msg){ logRow('sys',msg,'',null,'sys'); logEntries.push({t:Date.now(
 function ifaceLabel(iface){
   const c=iface.interfaceClass, sc=iface.interfaceSubClass, pr=iface.interfaceProtocol;
   const names={1:'Audio',2:'Comm',3:'HID',6:'Image',7:'Printer',8:'MassStorage',10:'CDC-Data',11:'SmartCard',14:'Monitor',239:'Vendor',254:'AppSpec'};
-  return `0x${c.toString(16).padStart(2,'0')}/${sc.toString(16).padStart(2,'0')}/${pr.toString(16).padStart(2,'0')}`+
-    (names[c]?` (${names[c]})`:'');
+  return `${hx(c)}/${hx(sc)}/${hx(pr)}`+(names[c]?` (${names[c]})`:'');
 }
 function epLabel(ep){
   const dir=(ep.direction&0x80)?'IN':'OUT';
   const type=ep.type===2?'BULK':ep.type===3?'INT':ep.type===0?'CTRL':'?';
-  return `${dir} ${type} ep0x${ep.endpointAddress.toString(16).padStart(2,'0')} maxPkt=${ep.maxPacketSize}`;
+  return `${dir} ${type} ep${hx(ep.endpointAddress)} maxPkt=${ep.maxPacketSize??'?'}`;
 }
 function findBulk(iface){
   let out=null,in_=null;
@@ -368,7 +368,8 @@ function recommendInterface(device){
 function renderInterfaces(device){
   const cfg=device.configurations&&device.configurations[0];
   const wrap=$('ifaceWrap'), table=$('ifaceTable');
-  if(!cfg){ $('devInfo').textContent='Device has no configuration descriptor.'; return; }
+  if(!cfg){ $('devInfo').innerHTML+='<br><span class="warn">device opened but no configuration descriptor visible</span>'; return; }
+  if(!cfg.interfaces||!cfg.interfaces.length){ $('devInfo').innerHTML+='<br><span class="warn">configuration #'+cfg.configurationValue+' has 0 interfaces</span>'; return; }
   wrap.style.display='';
   const rec=recommendInterface(device);
   let rows=`<tr><th></th><th>Interface</th><th>Class/Sub/Proto</th><th>Endpoints</th><th></th></tr>`;
@@ -377,18 +378,19 @@ function renderInterfaces(device){
     const {out,in:in_}=findBulk(iface);
     rows+=`<tr>
       <td><input type="radio" name="iface" value="${idx}" ${idx===rec?'checked':''} ${(!out||!in_)?'disabled title="no bulk IN+OUT pair"':''}></td>
-      <td>#${iface.interfaceNumber}</td>
+      <td>#${iface.interfaceNumber??idx}</td>
       <td>${ifaceLabel(iface)}</td>
       <td class="small">${eps}</td>
       <td>${idx===rec?'<span class="ok">recommended</span>':''}</td>
     </tr>`;
   });
   table.innerHTML=rows;
+  if(rec<0) rows+=`<tr><td colspan="5" class="warn">No interface on this device has a bulk IN+OUT endpoint pair — if this is meant to be the C1, it may be in a charging-only mode, or this is a different device. Check VID:PID above against \`lsusb\`.</td></tr>`, table.innerHTML=rows;
   const ci=cfg.interfaces.findIndex(i=>i.interfaceClass===0x02);
   link.ctrlIface = ci>=0 ? cfg.interfaces[ci].interfaceNumber : null;
   $('devInfo').innerHTML=
-    `Product: <b>${device.productName||'(none)'}</b> · VID:PID <b>${device.vendorId.toString(16).padStart(4,'0')}:${device.productId.toString(16).padStart(4,'0')}</b>`+
-    (device.serialNumber?` · SN: ${device.serialNumber}`:'')+
+    `Product: <b>${device.productName||'(none)'}</b> · VID:PID <b>${hx(device.vendorId,4)}:${hx(device.productId,4)}</b>`+
+    (device.serialNumber?` · SN: ${device.serialNumber}`:' · <span class="muted">(no serial reported)</span>')+
     (link.ctrlIface!==null?` · CDC control iface #${link.ctrlIface} detected`:' · <span class="warn">no CDC control interface (DTR/line-coding skipped)</span>');
 }
 
@@ -426,7 +428,7 @@ async function connectDevice(device, ifaceIdx){
     setStatus('disconnected','err'); sys('device disconnected');
     document.querySelectorAll('[data-probe],#btnCustom').forEach(b=>b.disabled=true);
   });
-  setStatus(`connected · iface #${iface.interfaceNumber} · ep OUT 0x${link.outEp.toString(16)} / IN 0x${link.inEp.toString(16)}`,'ok');
+  setStatus(`connected · iface #${iface.interfaceNumber} · ep OUT ${hx(link.outEp)} / IN ${hx(link.inEp)}`,'ok');
   sys(`linked: MBC1 over ${ifaceLabel(iface)} (inSize=${link.inSize})`);
   document.querySelectorAll('[data-probe],#btnCustom').forEach(b=>b.disabled=false);
   link.reading=true; readLoop();
@@ -573,10 +575,12 @@ async function pickDevice(device){
     return;
   }
   window.__pendingDevice=device;
+  sys(`device opened · ctor=${device&&device.constructor&&device.constructor.name} · vendorId=${device&&device.vendorId} · productId=${device&&device.productId} · configurations=${device&&device.configurations?device.configurations.length:'?'}`);
   $('devInfo').innerHTML=
-    `Opened: <b>${device.productName||'(none)'}</b> · VID:PID <b>${device.vendorId.toString(16).padStart(4,'0')}:${device.productId.toString(16).padStart(4,'0')}</b>`+
-    (device.serialNumber?` · SN: ${device.serialNumber}`:'');
-  renderInterfaces(device);
+    `Opened: <b>${(device&&device.productName)||'(none)'}</b> · VID:PID <b>${hx(device&&device.vendorId,4)}:${hx(device&&device.productId,4)}</b>`+
+    (device&&device.serialNumber?` · SN: ${device.serialNumber}`:'');
+  try{ renderInterfaces(device); }
+  catch(e){ sys('interface table error: '+e.message+' — '+e.stack); }
   sys('device opened — descriptors available; pick the data interface and press Connect');
 }
 $('btnSelect').addEventListener('click',async()=>{
@@ -599,8 +603,9 @@ $('btnLast').addEventListener('click',async()=>{
 });
 $('btnConnect').addEventListener('click',async()=>{
   const device=window.__pendingDevice; if(!device){ sys('select a device first'); return; }
-  const sel=document.querySelector('input[name=iface]:checked');
-  if(!sel){ sys('choose an interface'); return; }
+  let sel=document.querySelector('input[name=iface]:checked');
+  if(!sel){ const first=document.querySelector('input[name=iface]:not(:disabled)'); if(first){ first.checked=true; sel=first; } }
+  if(!sel){ sys('no selectable interface — see the warning row in the interface table (no bulk IN+OUT pair found)'); return; }
   $('btnConnect').disabled=true; $('connMsg').textContent='connecting…';
   try{
     await connectDevice(device, parseInt(sel.value,10));
@@ -624,6 +629,8 @@ window.addEventListener('beforeunload',()=>{ try{ link.device&&link.device.close
 })();
 
 /* ---------------- init ---------------- */
+window.addEventListener('error',ev=>{ try{ sys('page error: '+ev.message+' @ '+(ev.filename||'').split('/').pop()+':'+ev.lineno); }catch(e){} });
+window.addEventListener('unhandledrejection',ev=>{ try{ sys('unhandled rejection: '+((ev.reason&&ev.reason.message)||ev.reason)); }catch(e){} });
 if(!navigator.usb){
   sys('WebUSB API missing in this browser — use Chrome/Edge. Serving over '+location.protocol+'//'+location.host);
   $('btnSelect').disabled=true;
